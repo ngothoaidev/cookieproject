@@ -1,0 +1,181 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ProfilePage } from './ProfilePage';
+import { getUserProfileApi, getUserRecipesApi } from '@/api/user.api';
+import { getUserCollectionsApi } from '@/api/collection.api'
+import type { UserProfile } from '@/types/User';
+import type { RecipeCard } from '@/types/Recipe';
+import type { Collection } from '@/types/Collection'
+
+const DRAFT_RECIPES = [
+  {
+    id: 'draft-1',
+    title: 'Matcha Cookies (Draft)',
+    image: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8',
+    author: 'You',
+    difficulty: 'Medium' as const,
+    time: '45 min',
+    likes: 0,
+  },
+];
+
+interface Viewer {
+  id: number;
+  username: string;
+  email?: string;
+  avatar_url?: string | null;
+  bio?: string | null;
+}
+interface MyProfileProps {
+  isLoggedIn: boolean;
+  viewer?: Viewer | null;
+  onLogout: () => void;
+}
+
+export function MyProfile({ isLoggedIn, viewer, onLogout }: MyProfileProps) {
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [recipes, setRecipes] = useState<RecipeCard[]>([]);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const userId = useMemo(() => {
+    if (viewer?.id) return viewer.id;
+    const stored = localStorage.getItem('user');
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored);
+        return parsed.id;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }, [viewer]);
+
+  useEffect(() => {
+    console.log("Collections updated:", collections);
+  }, [collections]);
+
+  useEffect(() => {
+    if (!userId) {
+      setError('Missing user ID');
+      return;
+    }
+
+    let active = true;
+
+    // Helper to handle safe state updates
+    const safeSet = <T,>(setter: (val: T) => void, val: T) => {
+      if (active) setter(val);
+    };
+
+    (async () => {
+      try {
+        setError(null);
+        // Run fetches in parallel for better performance
+        const [profileRes, recipesRes, collectionsRes] = await Promise.allSettled([
+          getUserProfileApi(userId),
+          getUserRecipesApi(userId),
+          getUserCollectionsApi(userId)
+        ]);
+
+        // A. Handle Profile
+        if (profileRes.status === 'fulfilled') {
+          safeSet(setProfile, profileRes.value.data);
+        } else {
+          // If profile fails, that's a critical error
+          throw profileRes.reason; 
+        }
+
+        // B. Handle Recipes
+        if (recipesRes.status === 'fulfilled') {
+          const rawRecipes = recipesRes.value.data.recipes || [];
+          const transformed: RecipeCard[] = rawRecipes.map((r: any) => ({
+            id: r.id,
+            title: r.title,
+            image: r.thumbnail_url || r.image, // Check backend field name
+            author: profileRes.status === 'fulfilled' ? profileRes.value.data.username : 'Me',
+            difficulty: 'Medium' as const, // Map from backend if available
+            cookTime: r.cook_time ? `${r.cook_time} min` : '30 min',
+            likes: r.likes_count || 0,
+            isLiked: false,
+            isSaved: false,
+          }));
+          safeSet(setRecipes, transformed);
+        } else {
+          console.warn('Failed to load recipes', recipesRes.reason);
+        }
+
+        // C. Handle Collections (New)
+        if (collectionsRes.status === 'fulfilled') {
+          console.log(collectionsRes);
+          // Transform if necessary, or pass raw if it matches interface
+          safeSet(setCollections, collectionsRes.value.data.data);
+        } else {
+          console.warn('Failed to load collections', collectionsRes.reason);
+        }
+
+        // const res = await getUserProfileApi(userId);
+        // if (!active) return;
+        // setProfile(res.data);
+        
+        // // Fetch user's recipes
+        // try {
+        //   const recipesRes = await getUserRecipesApi(userId);
+        //   if (!active) return;
+        //   // Transform API response to match Recipe type
+        //   const transformedRecipes: Recipe[] = (recipesRes.data.recipes || []).map((r: any) => ({
+        //     id: r.id,
+        //     title: r.title,
+        //     image: r.image,
+        //     author: res.data?.username || viewer?.username || 'Me',
+        //     difficulty: 'Medium' as const,
+        //     time: '30 min',
+        //     likes: 0,
+        //     isLiked: false,
+        //     isSaved: false,
+        //   }));
+        //   setRecipes(transformedRecipes);
+        // } catch (recipesErr) {
+        //   console.warn('Failed to load recipes:', recipesErr);
+        //   setRecipes([]);
+        // }
+      } catch (err: any) {
+        if (!active) return;
+        const msg = err?.response?.data?.message || 'Failed to load profile';
+        setError(msg);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  if (!userId) {
+    return <div className="p-8 text-pink-600">Cannot load profile (no user id)</div>;
+  }
+
+  if (error) {
+    return <div className="p-8 text-pink-600">{error}</div>;
+  }
+
+  const profileUser = {
+    id: userId,
+    username: profile?.username || viewer?.username || 'Me',
+    followers: profile?.followers_count || 0,
+    following: profile?.following_count || 0,
+    bio: profile?.bio || '',
+    avatarUrl: profile?.avatar_url || viewer?.avatar_url || null,
+  };
+
+  return (
+    <ProfilePage
+      viewer={{ username: profileUser.username, avatar_url: profileUser.avatarUrl || null }}
+      profileUser={profileUser}
+      recipes={recipes}
+      drafts={DRAFT_RECIPES}
+      collections={collections}
+      isLoggedIn={isLoggedIn}
+    />
+  );
+}
